@@ -1,0 +1,231 @@
+name: Compilar auxiliar Quick Preview (SageThumbs 2K)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quickpreview-aux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compilar no Windows hospedado pelo GitHub
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -C target-feature=+crt-static
+
+    steps:
+      - name: Baixar o código-fonte do fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verificar a toolchain Windows x64
+        shell: pwsh
+        run: |
+          rustup show
+          $rust = (& rustc -vV | Out-String)
+          if ($rust -notmatch 'host: x86_64-pc-windows-msvc') {
+            throw "Toolchain Rust inesperada. Esperado x86_64-pc-windows-msvc.`n$rust"
+          }
+          if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+            throw 'O linker MSVC link.exe não está disponível na máquina de compilação do GitHub.'
+          }
+          Write-Host 'Rust MSVC x64 e linker MSVC encontrados.' -ForegroundColor Green
+
+      - name: Localizar windres (ícone e versão do executável)
+        shell: pwsh
+        run: |
+          $windresCommand = Get-Command windres.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          $windres = if ($windresCommand) { $windresCommand.Source } else { $null }
+          if (-not $windres) {
+            $windres = @(
+              'C:\mingw64\bin\windres.exe'
+              'C:\msys64\mingw64\bin\windres.exe'
+              'C:\msys64\ucrt64\bin\windres.exe'
+              'C:\msys64\clang64\bin\windres.exe'
+            ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $windres -and (Test-Path -LiteralPath 'C:\msys64')) {
+            $windres = Get-ChildItem -LiteralPath 'C:\msys64' -Filter windres.exe -File -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if ($windres) {
+            Split-Path -Parent $windres | Out-File -LiteralPath $env:GITHUB_PATH -Append -Encoding utf8
+            & $windres --version
+          } else {
+            Write-Warning 'windres não encontrado. O build.rs usará o manifesto alternativo; o EXE poderá ficar sem ícone/versão incorporados.'
+          }
+
+      - name: Isolar o auxiliar da instalação SageThumbs 5.4.0
+        shell: pwsh
+        run: |
+          $root = $env:GITHUB_WORKSPACE
+          $manifest = [System.IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
+          if ($manifest -notmatch '(?m)^version = "1\.7\.2"$') {
+            throw 'Este workflow foi preparado para o código-fonte 1.7.2 do espelho leeefun. A versão encontrada é diferente; interrompi para não aplicar patches no código errado.'
+          }
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+          function Replace-Exact([string]$RelativePath, [string]$Old, [string]$New, [int]$Expected = 1) {
+            $path = Join-Path $root $RelativePath
+            if (-not (Test-Path -LiteralPath $path)) { throw "Arquivo não encontrado: $RelativePath" }
+            $content = [System.IO.File]::ReadAllText($path)
+            $count = ([regex]::Matches($content, [regex]::Escape($Old))).Count
+            if ($count -ne $Expected) {
+              throw "Patch não aplicado em $RelativePath: esperava $Expected ocorrência(s) de [$Old], encontrei $count. O código-fonte pode ser diferente."
+            }
+            [System.IO.File]::WriteAllText($path, $content.Replace($Old, $New), $utf8)
+          }
+
+          # Registro separado: não lê nem altera as preferências do SageThumbs 5.4.0.
+          Replace-Exact 'src/settings.rs' 'r"Software\SageThumbs2K"' 'r"Software\SageThumbs2KQuickPreviewAux"'
+          Replace-Exact 'src/settings.rs' 'get_dword("UpdateAutoCheck", 1)' 'get_dword("UpdateAutoCheck", 0)'
+
+          # Identidades de janela/mutex distintas para o auxiliar e a instalação existente.
+          Replace-Exact 'src/bin/app/main.rs' 'SageThumbs2K_HealHotkeys' 'SageThumbs2KQuickPreviewAux_HealHotkeys'
+          Replace-Exact 'src/bin/app/main.rs' 'SageThumbs2K.App.Single' 'SageThumbs2KQuickPreviewAux.App.Single'
+          Replace-Exact 'src/bin/app/main.rs' 'SageThumbs2KOptions' 'SageThumbs2KQuickPreviewAuxOptions' 2
+          Replace-Exact 'src/bin/app/preview/mod.rs' 'SageThumbs2KViewer' 'SageThumbs2KQuickPreviewAuxViewer'
+          Replace-Exact 'src/bin/app/preview/mod.rs' 'SageThumbs2K.Viewer.Single' 'SageThumbs2KQuickPreviewAux.Viewer.Single'
+          Replace-Exact 'src/bin/app/screenshot/daemon.rs' 'SageThumbs2KShotDaemon' 'SageThumbs2KQuickPreviewAuxShotDaemon'
+          Replace-Exact 'src/bin/app/screenshot/daemon.rs' 'SageThumbs2K.ShotDaemon.Single' 'SageThumbs2KQuickPreviewAux.ShotDaemon.Single'
+          Replace-Exact 'src/bin/app/screenshot/enable.rs' 'SageThumbs2KScreenshot' 'SageThumbs2KQuickPreviewAux'
+          Replace-Exact 'src/bin/app/screenshot/spacehook.rs' 'SageThumbs2KViewer' 'SageThumbs2KQuickPreviewAuxViewer'
+          Replace-Exact 'src/bin/app/settings_dlg/shot.rs' 'SageThumbs2KOptions' 'SageThumbs2KQuickPreviewAuxOptions'
+          Replace-Exact 'src/bin/app/update.rs' 'SageThumbs2K_UpdateCheck' 'SageThumbs2KQuickPreviewAux_UpdateCheck'
+
+          # Desliga o feed remoto de patrocinadores e mantém captura de tela desligada por padrão.
+          Replace-Exact 'src/bin/app/sponsors.rs' 'manifest_bytes().is_some_and(manifest_has_sponsors)' 'false'
+          Replace-Exact 'src/bin/app/first_run.rs' 'check(hwnd, ID_SHOT, true);' 'check(hwnd, ID_SHOT, false);'
+
+          # Log próprio: não mistura diagnósticos com o programa instalado.
+          $safetyPath = Join-Path $root 'src/safety.rs'
+          $safety = [System.IO.File]::ReadAllText($safetyPath)
+          if (-not $safety.Contains('SageThumbs2K.log')) { throw 'Não encontrei o nome de log esperado em src/safety.rs.' }
+          [System.IO.File]::WriteAllText($safetyPath, $safety.Replace('SageThumbs2K.log', 'SageThumbs2KQuickPreviewAux.log'), $utf8)
+
+          Write-Host 'Isolamento aplicado. Preferências, janelas e inicialização do SageThumbs 5.4.0 não serão sobrescritas.' -ForegroundColor Green
+
+      - name: Compilar o auxiliar Quick Preview
+        shell: pwsh
+        run: |
+          cargo build --release --locked --package sagethumbs2k --bin SageThumbs2K
+          if ($LASTEXITCODE -ne 0) { throw "Cargo falhou com código $LASTEXITCODE." }
+
+      - name: Montar pacote portátil
+        shell: pwsh
+        run: |
+          $root = $env:GITHUB_WORKSPACE
+          $exe = Join-Path $root 'target\release\SageThumbs2K.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Executável compilado não encontrado: $exe" }
+          $dist = Join-Path $root 'dist\SageThumbs2K-QuickPreview-Auxiliar'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $dist 'SageThumbs2K.exe')
+          Copy-Item -LiteralPath (Join-Path $root 'LICENSE.md') -Destination (Join-Path $dist 'LICENSE.md')
+
+          @'
+          [CmdletBinding()]
+          param()
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'SageThumbs2K.exe')).Path
+          $conflict = Get-CimInstance Win32_Process -Filter "Name='SageThumbs2K.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ine $exe -and $_.CommandLine -match '--screenshot-daemon' }
+          if ($conflict) {
+            Write-Host 'O daemon do SageThumbs 2K instalado ainda está em execução.' -ForegroundColor Yellow
+            Write-Host 'Feche-o pelo ícone do SageThumbs próximo ao relógio do Windows e execute ATIVAR novamente.' -ForegroundColor Yellow
+            exit 2
+          }
+          $settings = 'HKCU:\Software\SageThumbs2KQuickPreviewAux'
+          New-Item -Path $settings -Force | Out-Null
+          New-ItemProperty -Path $settings -Name PreviewEnabled -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $settings -Name FirstRunShown -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $settings -Name UpdateAutoCheck -Value 0 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $settings -Name ScreenshotEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $settings -Name PreviewMdRemoteImg -Value 0 -PropertyType DWord -Force | Out-Null
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          New-Item -Path $run -Force | Out-Null
+          $command = '"' + $exe + '" --screenshot-daemon'
+          New-ItemProperty -Path $run -Name SageThumbs2KQuickPreviewAux -Value $command -PropertyType String -Force | Out-Null
+          $already = Get-CimInstance Win32_Process -Filter "Name='SageThumbs2K.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $exe }
+          if (-not $already) { Start-Process -FilePath $exe -ArgumentList '--screenshot-daemon' -WorkingDirectory $PSScriptRoot }
+          Start-Sleep -Seconds 2
+          $running = Get-CimInstance Win32_Process -Filter "Name='SageThumbs2K.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $exe }
+          if (-not $running) {
+            Remove-ItemProperty -Path $run -Name SageThumbs2KQuickPreviewAux -ErrorAction SilentlyContinue
+            New-ItemProperty -Path $settings -Name PreviewEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+            throw 'O daemon não permaneceu em execução. A inicialização automática foi revertida.'
+          }
+          Write-Host 'Quick Preview ativado. Selecione um arquivo no Explorer e pressione Espaço.' -ForegroundColor Green
+          '@ | Set-Content -LiteralPath (Join-Path $dist 'Ativar-QuickPreview.ps1') -Encoding UTF8
+
+          @'
+          [CmdletBinding()]
+          param()
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PSScriptRoot 'SageThumbs2K.exe'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Remove-ItemProperty -Path $run -Name SageThumbs2KQuickPreviewAux -ErrorAction SilentlyContinue
+          $settings = 'HKCU:\Software\SageThumbs2KQuickPreviewAux'
+          if (Test-Path $settings) {
+            New-ItemProperty -Path $settings -Name PreviewEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+          }
+          if (Test-Path -LiteralPath $exe) {
+            $full = (Resolve-Path -LiteralPath $exe).Path
+            Get-CimInstance Win32_Process -Filter "Name='SageThumbs2K.exe'" -ErrorAction SilentlyContinue |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $full } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+          Write-Host 'Auxiliar Quick Preview desativado. O SageThumbs 2K instalado permanece intacto.' -ForegroundColor Green
+          '@ | Set-Content -LiteralPath (Join-Path $dist 'Desativar-QuickPreview.ps1') -Encoding UTF8
+
+          @'
+          @echo off
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Ativar-QuickPreview.ps1"
+          if errorlevel 1 pause
+          '@ | Set-Content -LiteralPath (Join-Path $dist 'ATIVAR-QUICKPREVIEW.cmd') -Encoding ASCII
+          @'
+          @echo off
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Desativar-QuickPreview.ps1"
+          pause
+          '@ | Set-Content -LiteralPath (Join-Path $dist 'DESATIVAR-QUICKPREVIEW.cmd') -Encoding ASCII
+
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'SageThumbs2K.exe')).Hash.ToLowerInvariant()
+          @"
+          SageThumbs 2K — Quick Preview auxiliar
+          Código-fonte: espelho público leeefun/SageThumbs-2k-2k, versão 1.7.2.
+          Não é uma modificação do executável SageThumbs 2K 5.4.0.
+          Este pacote funciona separadamente e não substitui a DLL de miniaturas instalada.
+          SHA-256 do executável: $sha
+
+          ATIVAÇÃO
+          1. Extraia esta pasta para um local permanente, por exemplo F:\programas\SageThumbs2K-QuickPreview.
+          2. Encerre o daemon do SageThumbs 2K 5.4.0 pelo ícone próximo ao relógio do Windows.
+          3. Execute ATIVAR-QUICKPREVIEW.cmd (não precisa executar como administrador).
+          4. Selecione um arquivo no Explorador e pressione ESPAÇO.
+
+          DESATIVAÇÃO
+          Execute DESATIVAR-QUICKPREVIEW.cmd. Isso remove apenas a inicialização automática e encerra o auxiliar.
+
+          IMPORTANTE
+          - O programa usa a tecla Espaço globalmente, mas só abre a pré-visualização quando uma janela do Explorer está ativa e um arquivo está selecionado.
+          - O auxiliar usa chaves de Registro, nomes de janelas e inicialização separados da instalação SageThumbs 5.4.0.
+          - A compilação não tem assinatura Authenticode. O Smart App Control pode bloqueá-la; se isso acontecer, não desative a proteção por causa deste teste.
+          - Licença incluída: PolyForm Noncommercial 1.0.0. Uso pessoal não comercial conforme os termos da licença.
+          "@ | Set-Content -LiteralPath (Join-Path $dist 'LEIA-ME.txt') -Encoding UTF8
+
+          Write-Host "Pacote pronto: $dist" -ForegroundColor Green
+          Write-Host "SHA-256: $sha"
+
+      - name: Publicar o pacote compilado
+        uses: actions/upload-artifact@v7
+        with:
+          name: SageThumbs2K-QuickPreview-Auxiliar
+          path: dist/SageThumbs2K-QuickPreview-Auxiliar/
+          if-no-files-found: error
+          retention-days: 14
