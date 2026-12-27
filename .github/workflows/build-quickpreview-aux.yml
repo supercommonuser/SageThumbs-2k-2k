@@ -76,7 +76,7 @@ jobs:
             $content = [System.IO.File]::ReadAllText($path)
             $count = ([regex]::Matches($content, [regex]::Escape($Old))).Count
             if ($count -ne $Expected) {
-              throw "Patch não aplicado em $RelativePath: esperava $Expected ocorrência(s) de [$Old], encontrei $count. O código-fonte pode ser diferente."
+              throw "Patch não aplicado em ${RelativePath}: esperava $Expected ocorrência(s) de [$Old], encontrei $count. O código-fonte pode ser diferente."
             }
             [System.IO.File]::WriteAllText($path, $content.Replace($Old, $New), $utf8)
           }
