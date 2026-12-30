@@ -65,7 +65,7 @@ jobs:
         run: |
           $root = $env:GITHUB_WORKSPACE
           $manifest = [System.IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
-          if ($manifest -notmatch '(?m)^version = "1\.7\.2"$') {
+          if ($manifest -notmatch '(?m)^[ \t]*version[ \t]*=[ \t]*"1\.7\.2"[ \t]*\r?$') {
             throw 'Este workflow foi preparado para o código-fonte 1.7.2 do espelho leeefun. A versão encontrada é diferente; interrompi para não aplicar patches no código errado.'
           }
           $utf8 = [System.Text.UTF8Encoding]::new($false)
